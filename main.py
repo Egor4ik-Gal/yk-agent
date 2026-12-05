@@ -9,7 +9,8 @@ from pathlib import Path
 from secrets import compare_digest
 from tempfile import TemporaryDirectory
 
-from dialogue import Dialogue, ModelParser, parse_move
+from dialogue import FIELDS, Dialogue, ModelError
+from gigachat_parser import configured_parser
 from orders import MOSCOW, OrderError, Orders, Pricing
 from payments import PAYMENT_ID, PaymentError, Payments
 from yookassa import DemoGateway, YooKassa
@@ -82,10 +83,29 @@ def demo(late=False):
         print(f'Учтено авансов по исходной заявке: {count}')
 
 
-def live(args):
-    from dotenv import load_dotenv
+def check_model():
+    today = datetime.now(MOSCOW).date()
+    day = (today + timedelta(days=7)).isoformat()
+    example = (f'Нужен переезд {day} в 10:00 по Москве. Забрать с улицы Лесной, дом 12. '
+               'Доставить на улицу Мира, дом 7. Груз: диван и 12 коробок. '
+               'На погрузке грузчики не нужны. На разгрузке нужен один грузчик.')
+    with configured_parser(required=True) as parser:
+        fields = parser(example, today)
+        issues = []
+        missing = [name for name in FIELDS if name not in fields]
+        if missing:
+            issues.append(f'Пропущены поля {", ".join(missing)}.')
+        expected = {'day': day, 'hour': '10:00', 'loaders': 0, 'unloaders': 1}
+        for name, value in expected.items():
+            if name in fields and fields[name] != value:
+                issues.append(f'{name}={fields[name]}, ожидалось {value}.')
+        if issues:
+            raise ModelError('GigaChat ответил, но разбор учебной заявки отличается от ожидаемого. ' + ' '.join(issues))
+        print(f'{parser.model}: {json.dumps(fields, ensure_ascii=False)}')
+    return 0
 
-    load_dotenv(Path(__file__).with_name('.env'), interpolate=False)
+
+def live(args):
     token = os.environ.get('YOOKASSA_MCP_TOKEN')
     if args.mode in {'check', 'chat'} and not token:
         raise PaymentError('Укажите YOOKASSA_MCP_TOKEN.')
@@ -118,17 +138,15 @@ def live(args):
             raise PaymentError('Задайте YOOKASSA_WEBHOOK_SECRET длиной от 24 символов из A–Z, a–z, 0–9, _ и -.')
         webhook_app(payments, secret, orders).run(host='127.0.0.1', port=args.port)
         return 0
-    key, model = os.environ.get('OPENAI_API_KEY'), os.environ.get('OPENAI_MODEL')
-    if bool(key) != bool(model):
-        raise PaymentError('Для модели укажите обе переменные OPENAI_API_KEY и OPENAI_MODEL.')
-    dialogue = Dialogue(payments, ModelParser(model, key) if key else parse_move, orders=orders)
-    print('Опишите переезд. Для выхода введите /выход.')
-    try:
-        while (message := input('Клиент: ').strip()) != '/выход':
-            if message:
-                print(f'Агент: {dialogue.message(message)}')
-    except (EOFError, KeyboardInterrupt):
-        print()
+    with configured_parser() as parser:
+        dialogue = Dialogue(payments, parser, orders=orders)
+        print('Опишите переезд. Для выхода введите /выход.')
+        try:
+            while (message := input('Клиент: ').strip()) != '/выход':
+                if message:
+                    print(f'Агент: {dialogue.message(message)}')
+        except (EOFError, KeyboardInterrupt):
+            print()
     return 0
 
 
@@ -143,7 +161,7 @@ def read_pricing(path):
 
 def main():
     parser = argparse.ArgumentParser(description='Прототип диспетчера грузоперевозок')
-    parser.add_argument('mode', choices=('demo', 'demo-late', 'chat', 'check', 'webhook', 'reconcile', 'recover',
+    parser.add_argument('mode', choices=('demo', 'demo-late', 'chat', 'check', 'model-check', 'webhook', 'reconcile', 'recover',
                                          'schedule', 'exceptions'),
                         nargs='?', default='demo')
     parser.add_argument('--db', type=Path, default=Path('payments.sqlite3'))
@@ -159,7 +177,12 @@ def main():
     if args.mode in {'demo', 'demo-late'}:
         demo(late=args.mode == 'demo-late')
         return 0
+    from dotenv import load_dotenv
+
+    load_dotenv(Path(__file__).with_name('.env'), interpolate=False)
     try:
+        if args.mode == 'model-check':
+            return check_model()
         if args.mode in {'schedule', 'exceptions'}:
             orders = Orders(args.db)
             day = args.day or datetime.now(MOSCOW).date()
@@ -167,7 +190,7 @@ def main():
             print(json.dumps(result, ensure_ascii=False))
             return 0
         return live(args)
-    except (OrderError, PaymentError) as exc:
+    except (ModelError, OrderError, PaymentError) as exc:
         parser.exit(1, f'{exc}\n')
 
 
