@@ -29,6 +29,21 @@ class Payment:
     currency: str
     url: str | None = None
     test: bool = False
+    description: str | None = None
+
+
+def payment_description(order_id, version):
+    return f'Аванс за перевозку {order_id} / {version}'
+
+
+def checkout_url(url):
+    try:
+        parts = urlsplit(url or '')
+        if parts.scheme == 'https' and parts.hostname and parts.username is None and parts.password is None:
+            return url
+    except ValueError:
+        pass
+    return None
 
 
 def money(value):
@@ -39,9 +54,10 @@ def money(value):
 
 def payment_from_json(data):
     try:
+        confirmation = data.get('confirmation') or {}
         payment = Payment(data['id'], data['status'], money(data['amount']['value']),
-                          data['amount']['currency'], data.get('confirmation_url'),
-                          data.get('test') is True)
+                          data['amount']['currency'], data.get('confirmation_url', confirmation.get('confirmation_url')),
+                          data.get('test') is True, data.get('description'))
         if not all(isinstance(value, str) and value for value in (payment.id, payment.status, payment.currency)):
             raise TypeError
         if payment.url is not None and not isinstance(payment.url, str):
@@ -92,20 +108,53 @@ class Payments:
 
         try:
             payment = self.gateway.create(quote)
-            url = urlsplit(payment.url or '')
+            url = checkout_url(payment.url)
             if (not isinstance(payment.id, str) or not PAYMENT_ID.fullmatch(payment.id)
-                    or payment.status != 'pending' or url.scheme != 'https' or not url.hostname):
+                    or payment.status != 'pending' or not url):
                 raise PaymentError('ЮKassa не вернула ссылку для оплаты.')
             if payment.amount != quote.advance or payment.currency != 'RUB':
                 raise PaymentError('Сумма или валюта ответа не совпадает со сметой.')
             with self.db() as db:
-                db.execute('UPDATE payments SET payment_id=?, url=?, state=? WHERE order_id=? AND version=?',
-                           (payment.id, payment.url, 'pending', *key))
+                attached = db.execute('''UPDATE payments SET payment_id=?, url=?, state='pending'
+                                         WHERE order_id=? AND version=? AND state='creating' ''',
+                                      (payment.id, url, *key)).rowcount
+                if not attached:
+                    raise PaymentError('Попытка уже обработана. Запросите статус платежа.')
         except (PaymentError, OSError, ValueError, sqlite3.IntegrityError) as exc:
             with self.db() as db:
-                db.execute('UPDATE payments SET state=? WHERE order_id=? AND version=?', ('uncertain', *key))
+                db.execute("UPDATE payments SET state='uncertain' WHERE order_id=? AND version=? AND state='creating'",
+                           key)
             raise PaymentError('Не удалось сохранить ссылку. Проверьте попытку в магазине.') from exc
-        return self.checkout_link(payment.id, payment.url, quote.advance, False)
+        return self.checkout_link(payment.id, url, quote.advance, False)
+
+    def recover(self, order_id, version, payment_id):
+        if not isinstance(payment_id, str) or not PAYMENT_ID.fullmatch(payment_id):
+            raise PaymentError('Некорректный идентификатор платежа.')
+        key = (order_id, version)
+        with self.db() as db:
+            row = db.execute('SELECT advance, payment_id FROM payments WHERE order_id=? AND version=?', key).fetchone()
+        if row is None:
+            raise PaymentError('Попытка для этой версии сметы не найдена.')
+        if row['payment_id'] == payment_id:
+            return self.notify(payment_id)
+        if row['payment_id'] is not None:
+            raise PaymentError('У этой версии сметы уже есть другой платёж.')
+
+        actual = self.gateway.verify(payment_id)
+        self.validate_rest(actual, payment_id, row['advance'])
+        if actual.description != payment_description(*key):
+            raise PaymentError('Описание платежа в ЮKassa не совпадает с заявкой и версией сметы.')
+        try:
+            with self.db() as db:
+                db.execute('''UPDATE payments SET payment_id=?, url=?, state='pending', link_checked=1
+                              WHERE order_id=? AND version=? AND state IN ('creating', 'uncertain')
+                              AND payment_id IS NULL''', (payment_id, checkout_url(actual.url), *key))
+                saved = db.execute('SELECT payment_id FROM payments WHERE order_id=? AND version=?', key).fetchone()
+        except sqlite3.IntegrityError as exc:
+            raise PaymentError('Платёж уже привязан к другой смете.') from exc
+        if saved['payment_id'] != payment_id:
+            raise PaymentError('К смете уже привязали другой платёж.')
+        return self.record_verified_state(actual, payment_id, row['advance'])
 
     def checkout_link(self, payment_id, url, advance, checked):
         if not checked:
@@ -159,11 +208,15 @@ class Payments:
         actual = self.gateway.verify(payment_id)
         return self.record_verified_state(actual, payment_id, row['advance'])
 
-    def record_verified_state(self, actual, payment_id, advance):
+    @staticmethod
+    def validate_rest(actual, payment_id, advance):
         if (actual.id, actual.amount, actual.currency, actual.test) != (payment_id, advance, 'RUB', True):
             raise PaymentError('REST-сверка не подтвердила реквизиты тестового платежа.')
         if actual.status not in PAYMENT_STATUSES:
             raise PaymentError('REST API вернул неизвестный статус платежа.')
+
+    def record_verified_state(self, actual, payment_id, advance):
+        self.validate_rest(actual, payment_id, advance)
         with self.db() as db:
             if actual.status in {'succeeded', 'canceled'}:
                 state = 'verified' if actual.status == 'succeeded' else 'canceled'

@@ -2,13 +2,14 @@ import argparse
 import json
 import logging
 import os
+import sqlite3
 import sys
 from pathlib import Path
 from secrets import compare_digest
 from tempfile import TemporaryDirectory
 
 from dialogue import Dialogue, ModelParser, parse_move
-from payments import PaymentError, Payments
+from payments import PAYMENT_ID, PaymentError, Payments
 from yookassa import DemoGateway, YooKassa
 
 
@@ -32,11 +33,13 @@ def webhook_app(payments, secret):
         if data.get('event') != 'payment.succeeded':
             return '', 200
         payment_id = data['object'].get('id')
+        if not isinstance(payment_id, str) or not PAYMENT_ID.fullmatch(payment_id):
+            return '', 400
         try:
             state = payments.notify(payment_id)
-        except (PaymentError, OSError):
+        except (PaymentError, OSError, sqlite3.Error):
             return '', 503
-        return '', 200 if state in {'verified', 'canceled'} else 503
+        return '', 200 if state in {'queued', 'verified', 'canceled'} else 503
 
     return app
 
@@ -61,7 +64,7 @@ def live(args):
 
     load_dotenv(Path(__file__).with_name('.env'), interpolate=False)
     token = os.environ.get('YOOKASSA_MCP_TOKEN')
-    if not token:
+    if args.mode in {'check', 'chat'} and not token:
         raise PaymentError('Укажите YOOKASSA_MCP_TOKEN.')
     logging.basicConfig(level=logging.INFO, format='%(message)s')
     for name in ('httpx', 'mcp', 'werkzeug'):
@@ -79,6 +82,9 @@ def live(args):
         result = payments.reconcile()
         print(json.dumps(result))
         return int('error' in result.values())
+    if args.mode == 'recover':
+        print(payments.recover(args.order_id, args.version, args.payment_id))
+        return 0
     if args.mode == 'webhook':
         secret = os.environ.get('YOOKASSA_WEBHOOK_SECRET', '')
         if len(secret) < 24 or not all(char.isascii() and (char.isalnum() or char in '_-') for char in secret):
@@ -101,10 +107,16 @@ def live(args):
 
 def main():
     parser = argparse.ArgumentParser(description='Прототип диспетчера грузоперевозок')
-    parser.add_argument('mode', choices=('demo', 'chat', 'check', 'webhook', 'reconcile'), nargs='?', default='demo')
+    parser.add_argument('mode', choices=('demo', 'chat', 'check', 'webhook', 'reconcile', 'recover'),
+                        nargs='?', default='demo')
     parser.add_argument('--db', type=Path, default=Path('payments.sqlite3'))
     parser.add_argument('--port', type=int, default=8000)
+    parser.add_argument('--order-id')
+    parser.add_argument('--version', type=int)
+    parser.add_argument('--payment-id')
     args = parser.parse_args()
+    if args.mode == 'recover' and (not args.order_id or not args.version or args.version < 1 or not args.payment_id):
+        parser.error('Для recover укажите --order-id, --version и --payment-id.')
     if args.mode == 'demo':
         demo()
         return 0

@@ -12,6 +12,16 @@ from yookassa import YooKassa
 
 
 class YooKassaTransportTests(unittest.TestCase):
+    def test_rest_parses_checkout_link_and_description_for_recovery(self):
+        payload = {'id': 'test-payment', 'amount': {'value': '1000.00', 'currency': 'RUB'},
+                   'status': 'pending', 'test': True, 'description': 'Аванс за перевозку order / 1',
+                   'confirmation': {'type': 'redirect', 'confirmation_url': 'https://example.org/pay'}}
+        response = io.BytesIO(json.dumps(payload).encode())
+        with patch('yookassa.urlopen', return_value=response):
+            payment = YooKassa(None, '1', 'test_fixture').verify('test-payment')
+        self.assertEqual(payment.url, 'https://example.org/pay')
+        self.assertEqual(payment.description, payload['description'])
+
     def test_mcp_create_and_status_with_rest_check(self):
         calls = []
         payload = {'id': 'test-payment', 'amount': {'value': '1000.00', 'currency': 'RUB'},

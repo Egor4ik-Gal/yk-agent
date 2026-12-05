@@ -5,7 +5,7 @@ import logging
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
-from payments import PAYMENT_ID, PAYMENT_STATUSES, Payment, PaymentError, payment_from_json
+from payments import PAYMENT_ID, PAYMENT_STATUSES, Payment, PaymentError, payment_description, payment_from_json
 
 
 logger = logging.getLogger(__name__)
@@ -75,7 +75,7 @@ class YooKassa:
         whole, fractional = divmod(quote.advance, 100)
         return self._mcp('create_payment', {
             'amount': {'value': f'{whole}.{fractional:02}', 'currency': 'RUB'},
-            'description': f'Аванс за перевозку {quote.order_id} / {quote.version}',
+            'description': payment_description(quote.order_id, quote.version),
         })
 
     def read(self, payment_id):

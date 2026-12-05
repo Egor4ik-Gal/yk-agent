@@ -4,7 +4,7 @@ from pathlib import Path
 
 from dialogue import Dialogue, parse_move
 from main import webhook_app
-from payments import Payment, PaymentError, Payments, money
+from payments import Payment, PaymentError, Payments, money, payment_description
 
 
 class Gateway:
@@ -56,7 +56,12 @@ class FirstOrderTests(unittest.TestCase):
         self.assertIn('4 800', self.dialogue.message('На разгрузке два грузчика'))
 
     def test_early_webhook_and_duplicate_after_restart(self):
-        self.assertEqual(self.payments.notify('payment-1'), 'queued')
+        client = webhook_app(self.payments, 'local-secret').test_client()
+        route = '/webhook/local-secret'
+        notice = {'event': 'payment.succeeded', 'object': {'id': 'payment-1'}}
+        self.assertEqual(client.post(route, json={'event': 'payment.succeeded', 'object': {}}).status_code, 400)
+        self.assertEqual(client.post(route, json=notice).status_code, 200)
+        self.assertEqual(self.payments.verified(), [])
         self.quote()
         self.dialogue.message('да')
         self.gateway.status = 'succeeded'
@@ -120,6 +125,29 @@ class FirstOrderTests(unittest.TestCase):
         self.gateway.create = timeout
         self.dialogue.message('да')
         self.dialogue.message('да')
+        self.assertEqual(self.gateway.created, 1)
+
+    def test_operator_recovers_paid_attempt_after_timeout(self):
+        self.quote()
+        quote = self.dialogue.quote
+        def timeout(quote):
+            self.gateway.created += 1
+            raise TimeoutError
+
+        self.gateway.create = timeout
+        self.dialogue.message('да')
+        restarted = Payments(self.path, self.gateway)
+        self.gateway.verify = lambda pid: Payment(pid, 'succeeded', quote.advance, 'RUB', test=True,
+                                                  description='Другая заявка')
+        with self.assertRaises(PaymentError):
+            restarted.recover(quote.order_id, quote.version, 'payment-1')
+        self.assertEqual(restarted.verified(), [])
+        self.gateway.verify = lambda pid: Payment(pid, 'succeeded', quote.advance, 'RUB', test=True,
+                                                  description=payment_description(quote.order_id, quote.version))
+        self.assertEqual(restarted.recover(quote.order_id, quote.version, 'payment-1'), 'verified')
+        self.assertEqual(restarted.recover(quote.order_id, quote.version, 'payment-1'), 'verified')
+        self.assertEqual(restarted.verified(), [{'order_id': quote.order_id, 'version': quote.version,
+                                                 'payment_id': 'payment-1', 'advance': quote.advance}])
         self.assertEqual(self.gateway.created, 1)
 
     def test_money_is_parsed_in_kopecks(self):
