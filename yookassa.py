@@ -2,11 +2,10 @@ import asyncio
 import base64
 import json
 import logging
-import re
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
-from payments import Payment, PaymentError, payment_from_json
+from payments import PAYMENT_ID, PAYMENT_STATUSES, Payment, PaymentError, payment_from_json
 
 
 logger = logging.getLogger(__name__)
@@ -16,9 +15,11 @@ REQUIRED_TOOLS = {'create_payment', 'get_payment'}
 
 
 class YooKassa:
-    def __init__(self, token, shop_id, secret):
+    def __init__(self, token, shop_id=None, secret=None):
         self.token = token
-        self.auth = base64.b64encode(f'{shop_id}:{secret}'.encode()).decode('ascii')
+        self.auth = None
+        if shop_id and secret:
+            self.auth = base64.b64encode(f'{shop_id}:{secret}'.encode()).decode('ascii')
 
     async def _session_action(self, name=None, arguments=None):
         import httpx
@@ -51,7 +52,8 @@ class YooKassa:
                             raise PaymentError('MCP вернул неожиданный формат ответа.')
                         payload = json.loads(content[0])
                     payment = payment_from_json(payload)
-                    logger.info('MCP %s: %s', name, payment.status if payment.status in {'pending', 'succeeded', 'canceled', 'waiting_for_capture'} else 'unknown')
+                    status = payment.status if payment.status in PAYMENT_STATUSES else 'unknown'
+                    logger.info('MCP %s: %s', name, status)
                     return payment
 
     def _mcp(self, name=None, arguments=None):
@@ -80,7 +82,9 @@ class YooKassa:
         return self._mcp('get_payment', {'id': payment_id})
 
     def verify(self, payment_id):
-        if not isinstance(payment_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', payment_id):
+        if self.auth is None:
+            raise PaymentError('Для REST-сверки требуются ID и API-ключ магазина.')
+        if not isinstance(payment_id, str) or not PAYMENT_ID.fullmatch(payment_id):
             raise PaymentError('Некорректный ID платежа.')
         request = Request(API_URL + payment_id, headers={'Authorization': f'Basic {self.auth}'})
         try:
@@ -88,7 +92,8 @@ class YooKassa:
                 payment = payment_from_json(json.load(response))
         except (OSError, ValueError) as exc:
             raise PaymentError('REST API ЮKassa не ответил на запрос сверки.') from exc
-        logger.info('REST GET платежа: %s', payment.status if payment.status in {'pending', 'succeeded', 'canceled', 'waiting_for_capture'} else 'unknown')
+        status = payment.status if payment.status in PAYMENT_STATUSES else 'unknown'
+        logger.info('REST GET платежа: %s', status)
         return payment
 
 

@@ -1,7 +1,6 @@
 import io
 import json
 import unittest
-from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -51,10 +50,18 @@ class YooKassaTransportTests(unittest.TestCase):
             self.assertEqual(request.get_header('Authorization'), 'Basic MTp0ZXN0X2ZpeHR1cmU=')
             return io.BytesIO(json.dumps(dict(payload, test=True)).encode())
 
-        client = partial(httpx.AsyncClient, transport=httpx.MockTransport(mcp_response))
-        with TemporaryDirectory() as folder, patch('httpx.AsyncClient', client), patch('yookassa.urlopen', rest_response):
+        class MockClient(httpx.AsyncClient):
+            def __init__(self, **kwargs):
+                super().__init__(transport=httpx.MockTransport(mcp_response), **kwargs)
+
+        with TemporaryDirectory() as folder, patch('httpx.AsyncClient', MockClient), patch('yookassa.urlopen', rest_response):
+            self.assertEqual(YooKassa('fixture-token').check_tools(), ['create_payment', 'get_payment'])
             gateway = YooKassa('fixture-token', '1', 'test_fixture')
-            payments = Payments(Path(folder) / 'payments.sqlite3', gateway)
-            self.assertEqual(payments.create(Quote('order', 1, 400_000, 100_000)), 'https://example.org/pay')
-            self.assertEqual(gateway.read('test-payment').status, 'pending')
-        self.assertEqual(calls, ['tools/list', 'create_payment', 'REST GET', 'tools/list', 'get_payment'])
+            with self.assertLogs('yookassa', 'INFO') as log:
+                payments = Payments(Path(folder) / 'payments.sqlite3', gateway)
+                self.assertEqual(payments.create(Quote('order', 1, 400_000, 100_000)), 'https://example.org/pay')
+                self.assertEqual(gateway.read('test-payment').status, 'pending')
+        self.assertEqual(calls, ['tools/list', 'tools/list', 'create_payment', 'REST GET', 'tools/list', 'get_payment'])
+        self.assertEqual(log.output, ['INFO:yookassa:MCP create_payment: pending',
+                                      'INFO:yookassa:REST GET платежа: pending',
+                                      'INFO:yookassa:MCP get_payment: pending'])

@@ -5,6 +5,10 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 
+PAYMENT_STATUSES = {'pending', 'waiting_for_capture', 'succeeded', 'canceled'}
+PAYMENT_ID = re.compile(r'[A-Za-z0-9_-]{1,128}')
+
+
 class PaymentError(Exception):
     pass
 
@@ -39,6 +43,8 @@ def payment_from_json(data):
                           data['amount']['currency'], data.get('confirmation_url'),
                           data.get('test') is True)
         if not all(isinstance(value, str) and value for value in (payment.id, payment.status, payment.currency)):
+            raise TypeError
+        if payment.url is not None and not isinstance(payment.url, str):
             raise TypeError
         return payment
     except (AttributeError, KeyError, TypeError) as exc:
@@ -87,7 +93,8 @@ class Payments:
         try:
             payment = self.gateway.create(quote)
             url = urlsplit(payment.url or '')
-            if not payment.id or payment.status != 'pending' or url.scheme != 'https' or not url.hostname:
+            if (not isinstance(payment.id, str) or not PAYMENT_ID.fullmatch(payment.id)
+                    or payment.status != 'pending' or url.scheme != 'https' or not url.hostname):
                 raise PaymentError('ЮKassa не вернула ссылку для оплаты.')
             if payment.amount != quote.advance or payment.currency != 'RUB':
                 raise PaymentError('Сумма или валюта ответа не совпадает со сметой.')
@@ -119,23 +126,25 @@ class Payments:
 
     def status(self, quote):
         with self.db() as db:
-            row = db.execute('SELECT payment_id, state FROM payments WHERE order_id=? AND version=?',
+            row = db.execute('SELECT payment_id, state, advance FROM payments WHERE order_id=? AND version=?',
                              (quote.order_id, quote.version)).fetchone()
         if row is None:
             return 'unavailable'
         if not row['payment_id']:
             return 'uncertain'
-        if row['state'] == 'verified':
-            return 'verified'
+        if row['state'] in {'verified', 'canceled'}:
+            return row['state']
         observed = self.gateway.read(row['payment_id'])
-        if observed.id != row['payment_id']:
-            raise PaymentError('ЮKassa вернула другой идентификатор платежа.')
-        if observed.status == 'succeeded':
+        if (observed.id, observed.amount, observed.currency) != (row['payment_id'], row['advance'], 'RUB'):
+            raise PaymentError('Данные платежа в MCP не совпадают со сметой.')
+        if observed.status in {'succeeded', 'canceled'}:
             return self.notify(row['payment_id'])
+        if observed.status not in PAYMENT_STATUSES:
+            raise PaymentError('MCP вернул неизвестный статус платежа.')
         return observed.status
 
     def notify(self, payment_id):
-        if not isinstance(payment_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', payment_id):
+        if not isinstance(payment_id, str) or not PAYMENT_ID.fullmatch(payment_id):
             raise PaymentError('Некорректный идентификатор платежа.')
         with self.db() as db:
             db.execute('''INSERT OR IGNORE INTO notifications
@@ -153,14 +162,16 @@ class Payments:
     def record_verified_state(self, actual, payment_id, advance):
         if (actual.id, actual.amount, actual.currency, actual.test) != (payment_id, advance, 'RUB', True):
             raise PaymentError('REST-сверка не подтвердила реквизиты тестового платежа.')
-        if actual.status not in {'succeeded', 'canceled'}:
-            return actual.status
-        state = 'verified' if actual.status == 'succeeded' else 'canceled'
+        if actual.status not in PAYMENT_STATUSES:
+            raise PaymentError('REST API вернул неизвестный статус платежа.')
         with self.db() as db:
-            db.execute('UPDATE payments SET state=? WHERE payment_id=? AND state<>?',
-                       (state, payment_id, 'verified'))
-            db.execute('DELETE FROM notifications WHERE payment_id=?', (payment_id,))
-            return db.execute('SELECT state FROM payments WHERE payment_id=?', (payment_id,)).fetchone()['state']
+            if actual.status in {'succeeded', 'canceled'}:
+                state = 'verified' if actual.status == 'succeeded' else 'canceled'
+                db.execute("UPDATE payments SET state=? WHERE payment_id=? AND state='pending'",
+                           (state, payment_id))
+                db.execute('DELETE FROM notifications WHERE payment_id=?', (payment_id,))
+            saved = db.execute('SELECT state FROM payments WHERE payment_id=?', (payment_id,)).fetchone()['state']
+        return actual.status if saved == 'pending' else saved
 
     def reconcile(self):
         with self.db() as db:

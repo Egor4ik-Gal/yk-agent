@@ -34,14 +34,14 @@ python -m venv .venv
 .\.venv\Scripts\python -m unittest discover -s tests -v
 ```
 
-В окружении процесса задайте `YOOKASSA_MCP_TOKEN`, `YOOKASSA_SHOP_ID` и `YOOKASSA_SECRET_KEY` от **одного тестового магазина**. Для разбора текста через модель дополнительно задайте `OPENAI_API_KEY` и `OPENAI_MODEL` с именем модели, поддерживающей JSON-ответ. Тогда текст заявки передаётся в API модели. По умолчанию используется локальный разбор ограниченного набора формулировок.
+Скопируйте `.env.example` в `.env` рядом с `main.py` и заполните его. Для команды `check` достаточно `YOOKASSA_MCP_TOKEN`. Для `chat`, `webhook` и `reconcile` нужны также `YOOKASSA_SHOP_ID` и `YOOKASSA_SECRET_KEY` от **того же тестового магазина**. Переменные окружения процесса имеют приоритет над `.env`. Для разбора текста через модель дополнительно задайте `OPENAI_API_KEY` и `OPENAI_MODEL` с именем модели, поддерживающей JSON-ответ. Тогда текст заявки передаётся в API модели. По умолчанию используется локальный разбор ограниченного набора формулировок.
 
 ```powershell
 .\.venv\Scripts\python main.py check
 .\.venv\Scripts\python main.py chat
 ```
 
-Пример для чата: «В субботу к десяти перевезти разобранный диван и 12 коробок с Лесной на Мира. Погрузим сами, на разгрузке нужен один человек». Проверьте смету и ответьте «да». Откройте ссылку и выполните тестовую оплату по инструкции ЮKassa. Команда `статус` прочитает платёж через MCP и сверит успешный ответ по REST. В терминал выводятся названия операций и статусы. [Настройка MCP](https://yookassa.ru/developers/payment-acceptance/integration-scenarios/mcp-server/configuration), [тестовые платежи](https://yookassa.ru/developers/payment-acceptance/testing-and-going-live/testing).
+Пример для чата: «В субботу к десяти перевезти разобранный диван и 12 коробок с Лесной на Мира. Погрузим сами, на разгрузке нужен один человек». Проверьте смету и ответьте «да». Перед оплатой введите `статус`. При обычном ответе `pending` в журнале будут строки `MCP create_payment: pending`, `REST GET платежа: pending` и `MCP get_payment: pending`. Затем откройте ссылку и выполните тестовую оплату по инструкции ЮKassa. Повторите `статус`. Успешный платёж или отмена сверяются по REST, прежде чем сервер сохранит результат. Для отчёта используйте строки журнала операций, в которых выводятся только названия операций и статусы. [Настройка MCP](https://yookassa.ru/developers/payment-acceptance/integration-scenarios/mcp-server/configuration), [тестовые платежи](https://yookassa.ru/developers/payment-acceptance/testing-and-going-live/testing).
 
 ### Уведомления и сверка
 

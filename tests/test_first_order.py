@@ -74,6 +74,33 @@ class FirstOrderTests(unittest.TestCase):
             self.payments.notify('payment-1')
         self.assertEqual(self.payments.verified(), [])
 
+    def test_status_rejects_mcp_amount_that_does_not_match_quote(self):
+        self.quote()
+        self.dialogue.message('да')
+        self.gateway.amount = 1
+        with self.assertRaises(PaymentError):
+            self.payments.status(self.dialogue.quote)
+        self.assertEqual(self.payments.verified(), [])
+
+    def test_cancellation_requires_rest_and_survives_restart(self):
+        self.quote()
+        self.dialogue.message('да')
+        quote = self.dialogue.quote
+        self.gateway.read = lambda payment_id: Payment(payment_id, 'canceled', quote.advance, 'RUB')
+        self.assertEqual(self.payments.status(quote), 'pending')
+        self.gateway.status = 'canceled'
+        self.assertEqual(self.payments.status(quote), 'canceled')
+        self.gateway.read = lambda payment_id: self.fail('Unexpected MCP request after cancellation')
+        self.assertEqual(Payments(self.path, self.gateway).status(quote), 'canceled')
+
+    def test_stale_rest_response_keeps_confirmation(self):
+        self.quote()
+        self.dialogue.message('да')
+        pending = self.gateway.verify('payment-1')
+        self.gateway.status = 'succeeded'
+        self.assertEqual(self.payments.notify(pending.id), 'verified')
+        self.assertEqual(self.payments.record_verified_state(pending, pending.id, pending.amount), 'verified')
+
     def test_rest_outage_preserves_known_payment_id_and_never_recreates(self):
         self.quote()
         verify = self.gateway.verify

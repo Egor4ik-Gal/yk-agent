@@ -57,19 +57,23 @@ def demo():
 
 
 def live(args):
-    names = ('YOOKASSA_MCP_TOKEN', 'YOOKASSA_SHOP_ID', 'YOOKASSA_SECRET_KEY')
-    credentials = [os.environ.get(name) for name in names]
-    if not all(credentials):
-        raise PaymentError(f'Укажите переменные тестового магазина: {", ".join(names)}.')
-    if not credentials[2].startswith('test_'):
-        raise PaymentError('Укажите API-ключ тестового магазина.')
+    from dotenv import load_dotenv
+
+    load_dotenv(Path(__file__).with_name('.env'), interpolate=False)
+    token = os.environ.get('YOOKASSA_MCP_TOKEN')
+    if not token:
+        raise PaymentError('Укажите YOOKASSA_MCP_TOKEN.')
     logging.basicConfig(level=logging.INFO, format='%(message)s')
     for name in ('httpx', 'mcp', 'werkzeug'):
         logging.getLogger(name).setLevel(logging.CRITICAL)
-    gateway = YooKassa(*credentials)
     if args.mode == 'check':
-        print(', '.join(gateway.check_tools()))
+        print(', '.join(YooKassa(token).check_tools()))
         return 0
+    shop_id = os.environ.get('YOOKASSA_SHOP_ID', '')
+    secret_key = os.environ.get('YOOKASSA_SECRET_KEY', '')
+    if not shop_id or not secret_key.startswith('test_'):
+        raise PaymentError('Укажите YOOKASSA_SHOP_ID и YOOKASSA_SECRET_KEY тестового магазина.')
+    gateway = YooKassa(token, shop_id, secret_key)
     payments = Payments(args.db, gateway)
     if args.mode == 'reconcile':
         result = payments.reconcile()
