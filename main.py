@@ -115,12 +115,7 @@ def live(args):
     if args.mode == 'check':
         print(', '.join(YooKassa(token).check_tools()))
         return 0
-    shop_id = os.environ.get('YOOKASSA_SHOP_ID', '')
-    secret_key = os.environ.get('YOOKASSA_SECRET_KEY', '')
-    if not shop_id or not secret_key.startswith('test_'):
-        raise PaymentError('Укажите YOOKASSA_SHOP_ID и YOOKASSA_SECRET_KEY тестового магазина.')
-    gateway = YooKassa(token, shop_id, secret_key)
-    payments = Payments(args.db, gateway)
+    payments = Payments(args.db, configured_yookassa(require_mcp=args.mode == 'chat'))
     orders = Orders(args.db, read_pricing(args.profile))
     if args.mode == 'reconcile':
         result = payments.reconcile()
@@ -148,6 +143,17 @@ def live(args):
         except (EOFError, KeyboardInterrupt):
             print()
     return 0
+
+
+def configured_yookassa(*, require_mcp):
+    token = os.environ.get('YOOKASSA_MCP_TOKEN')
+    if require_mcp and not token:
+        raise PaymentError('Укажите YOOKASSA_MCP_TOKEN.')
+    shop_id = os.environ.get('YOOKASSA_SHOP_ID', '')
+    secret_key = os.environ.get('YOOKASSA_SECRET_KEY', '')
+    if not shop_id or not secret_key.startswith('test_'):
+        raise PaymentError('Укажите YOOKASSA_SHOP_ID и YOOKASSA_SECRET_KEY тестового магазина.')
+    return YooKassa(token, shop_id, secret_key)
 
 
 def read_pricing(path):

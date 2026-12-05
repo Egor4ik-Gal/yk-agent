@@ -328,22 +328,53 @@ class Orders:
 
     def schedule(self, day):
         with self.transaction() as (db, now):
-            rows = db.execute('SELECT * FROM slot_allocations WHERE starts_at BETWEEN ? AND ?',
-                              (slot_start(day, 8), slot_start(day, 20)))
-            taken = {(row['vehicle'], row['starts_at']): row for row in rows}
-            slots = []
-            for hour in HOURS:
-                starts_at = slot_start(day, hour)
-                for vehicle in VEHICLES:
-                    allocation = taken.get((vehicle, starts_at))
-                    state = 'past' if starts_at <= now else 'free'
-                    if allocation:
-                        state = 'reserved' if allocation['reserved_until'] is not None else 'confirmed'
-                    slots.append({'id': f'{vehicle}:{starts_at}', 'vehicle': vehicle, 'start': local_time(starts_at),
-                                  'end': local_time(starts_at + 7200), 'state': state,
-                                  'order_id': allocation['order_id'] if allocation else None,
-                                  'reserved_until': local_time(allocation['reserved_until']) if state == 'reserved' else None})
-            return slots
+            return self.schedule_at(db, now, day)
+
+    @staticmethod
+    def schedule_at(db, now, day):
+        rows = db.execute('SELECT * FROM slot_allocations WHERE starts_at BETWEEN ? AND ?',
+                          (slot_start(day, 8), slot_start(day, 20)))
+        taken = {(row['vehicle'], row['starts_at']): row for row in rows}
+        slots = []
+        for hour in HOURS:
+            starts_at = slot_start(day, hour)
+            for vehicle in VEHICLES:
+                allocation = taken.get((vehicle, starts_at))
+                state = 'past' if starts_at <= now else 'free'
+                if allocation:
+                    state = 'reserved' if allocation['reserved_until'] is not None else 'confirmed'
+                slots.append({'id': f'{vehicle}:{starts_at}', 'vehicle': vehicle, 'start': local_time(starts_at),
+                              'end': local_time(starts_at + 7200), 'state': state,
+                              'order_id': allocation['order_id'] if allocation else None,
+                              'reserved_until': local_time(allocation['reserved_until']) if state == 'reserved' else None})
+        return slots
+
+    def dispatch_snapshot(self, day):
+        with self.transaction() as (db, now):
+            slots = self.schedule_at(db, now, day)
+            start, end = slot_start(day, 8), slot_start(day, 20)
+            ids = db.execute('''SELECT o.id FROM orders o JOIN order_quotes q
+                                ON q.order_id=o.id AND q.version=o.version WHERE o.state<>'draft'
+                                AND (q.requested_start BETWEEN ? AND ? OR o.booked_start BETWEEN ? AND ?)''',
+                             (start, end, start, end))
+            scheduled = [self.snapshot(self.order(db, row['id'])) for row in ids]
+            issues = db.execute('''SELECT o.id,
+                                    (SELECT e.starts_at FROM order_events e WHERE e.order_id=o.id
+                                     AND e.event='transfer_proposed' ORDER BY e.id DESC LIMIT 1) AS offer,
+                                    (SELECT e.reason FROM dispatch_exceptions e WHERE e.order_id=o.id
+                                     ORDER BY e.id DESC LIMIT 1) AS reason,
+                                    (SELECT e.payment_id FROM dispatch_exceptions e WHERE e.order_id=o.id
+                                     ORDER BY e.id DESC LIMIT 1) AS exception_payment_id
+                                  FROM orders o WHERE EXISTS (SELECT 1 FROM order_events e
+                                      WHERE e.order_id=o.id AND e.event='transfer_proposed')
+                                  OR EXISTS (SELECT 1 FROM dispatch_exceptions e WHERE e.order_id=o.id)''')
+            exceptions = []
+            for row in issues:
+                details = self.snapshot(self.order(db, row['id']))
+                details.update(reason=row['reason'], exception_payment_id=row['exception_payment_id'],
+                               last_proposal=local_time(row['offer']) if row['offer'] is not None else None)
+                exceptions.append(details)
+            return slots, scheduled, exceptions
 
     def exceptions(self):
         with self.db() as db:

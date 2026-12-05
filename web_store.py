@@ -15,8 +15,7 @@ class OrderConflict(Exception):
     pass
 
 
-class WebStore:
-    """SQLite fixture for the browser workflow and its demo checkout."""
+class WebSessionStore:
 
     def __init__(self, path, clock):
         self.path = path
@@ -25,11 +24,6 @@ class WebStore:
             db.executescript('''
                 CREATE TABLE IF NOT EXISTS web_settings (name TEXT PRIMARY KEY, value TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS web_orders (owner TEXT PRIMARY KEY, data TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS web_slots (
-                    day TEXT NOT NULL, hour TEXT NOT NULL, vehicle TEXT NOT NULL,
-                    order_id TEXT, expires_at REAL,
-                    PRIMARY KEY (day, hour, vehicle)
-                );
             ''')
             db.execute('INSERT OR IGNORE INTO web_settings VALUES (?, ?)', ('cookie_key', token_hex(32)))
             self.cookie_key = db.execute("SELECT value FROM web_settings WHERE name='cookie_key'").fetchone()[0]
@@ -74,6 +68,21 @@ class WebStore:
     @staticmethod
     def note(order, speaker, text):
         order['messages'].append({'speaker': speaker, 'text': text})
+
+
+class WebStore(WebSessionStore):
+    """SQLite fixture for the browser workflow and its demo checkout."""
+
+    live = False
+
+    def __init__(self, path, clock):
+        super().__init__(path, clock)
+        with self.db() as db:
+            db.execute('''CREATE TABLE IF NOT EXISTS web_slots (
+                day TEXT NOT NULL, hour TEXT NOT NULL, vehicle TEXT NOT NULL,
+                order_id TEXT, expires_at REAL,
+                PRIMARY KEY (day, hour, vehicle)
+            )''')
 
     def message(self, owner, text):
         with self.edit(owner) as (_, order):

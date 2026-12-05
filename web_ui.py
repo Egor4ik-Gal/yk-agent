@@ -12,7 +12,8 @@ from web_store import HOURS, VEHICLES, OrderConflict, WebStore
 
 
 STATES = {'draft': 'Сбор деталей', 'quote': 'Смета готова', 'pending': 'Ожидаем предоплату',
-          'booked': 'Бронь подтверждена', 'offer': 'Предложен перенос', 'attention': 'У диспетчера'}
+          'booked': 'Бронь подтверждена', 'offer': 'Предложен перенос', 'attention': 'У диспетчера',
+          'canceled': 'Платёж отменён'}
 MONTHS = ('января', 'февраля', 'марта', 'апреля', 'мая', 'июня',
           'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря')
 EXAMPLE = ('В субботу к десяти перевезти разобранный диван и 12 коробок с Лесной на Мира. '
@@ -30,17 +31,17 @@ def date_label(value):
     return f'{day.day} {MONTHS[day.month - 1]}'
 
 
-def create_app(path, dispatcher_password, clock=lambda: datetime.now(MOSCOW)):
+def create_app(path, dispatcher_password, clock=lambda: datetime.now(MOSCOW), *, store=None):
     if not dispatcher_password:
         raise ValueError('Для диспетчера требуется пароль.')
     root = Path(__file__).parent / 'web'
     app = Flask(__name__, template_folder=str(root / 'templates'), static_folder=str(root / 'static'), static_url_path='/assets')
-    store = WebStore(path, clock)
+    store = store or WebStore(path, clock)
     dispatcher_scope = digest(bytes.fromhex(store.cookie_key), dispatcher_password.encode(), 'sha256').hex()
     app.config.update(SECRET_KEY=store.cookie_key, SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Lax',
                       MAX_CONTENT_LENGTH=12_000, PERMANENT_SESSION_LIFETIME=timedelta(days=30))
     app.jinja_env.filters.update(rubles=rubles, date_label=date_label)
-    app.jinja_env.globals.update(states=STATES, vehicles=VEHICLES,
+    app.jinja_env.globals.update(states=STATES, vehicles=VEHICLES, live_mode=store.live,
                                 hold_label=lambda stamp: datetime.fromtimestamp(stamp, MOSCOW).strftime('%H:%M'))
 
     @app.before_request
@@ -97,6 +98,8 @@ def create_app(path, dispatcher_password, clock=lambda: datetime.now(MOSCOW)):
 
     @app.route('/checkout/<checkout>', methods=['GET', 'POST'])
     def checkout_page(checkout):
+        if store.live:
+            abort(404)
         order = store.get(session['owner'])
         if order['checkout'] != checkout:
             abort(404)
@@ -110,6 +113,13 @@ def create_app(path, dispatcher_password, clock=lambda: datetime.now(MOSCOW)):
                 abort(404)
             return redirect(url_for('customer'), code=303)
         return render_template('checkout.html', order=order)
+
+    @app.post('/chat/status')
+    def refresh_payment():
+        if not store.live:
+            abort(404)
+        store.refresh_payment(session['owner'])
+        return redirect(url_for('customer'), code=303)
 
     @app.post('/chat/offer')
     def answer_offer():
@@ -154,13 +164,40 @@ def create_app(path, dispatcher_password, clock=lambda: datetime.now(MOSCOW)):
 def main():
     parser = argparse.ArgumentParser(description='Веб-интерфейс городских перевозок')
     parser.add_argument('--port', type=int, default=8000)
-    parser.add_argument('--db', type=Path, default=Path('web-ui.sqlite3'))
+    parser.add_argument('--db', type=Path)
+    parser.add_argument('--live', action='store_true', help='использовать тестовый магазин ЮKassa')
+    parser.add_argument('--session-db', type=Path, help='SQLite для истории веб-чата в режиме --live')
+    parser.add_argument('--profile', type=Path, help='JSON-профиль тарифов в режиме --live')
     args = parser.parse_args()
+    if args.live:
+        from dotenv import load_dotenv
+
+        load_dotenv(Path(__file__).with_name('.env'), interpolate=False)
     password = os.environ.get('WEB_DISPATCHER_PASSWORD')
     if not password:
         password = token_urlsafe(18)
         print(f'Пароль диспетчера для этого запуска: {password}', flush=True)
-    create_app(args.db, password).run(host='127.0.0.1', port=args.port)
+    if not args.live:
+        create_app(args.db or Path('web-ui.sqlite3'), password).run(host='127.0.0.1', port=args.port)
+        return
+
+    from gigachat_parser import configured_parser
+    from main import configured_yookassa, read_pricing
+    from orders import OrderError, Orders
+    from payments import PaymentError, Payments
+    from web_live import LiveWebStore
+
+    path = args.db or Path('payments.sqlite3')
+    sessions = args.session_db or path.with_name(f'{path.stem}-web.sqlite3')
+    clock = lambda: datetime.now(MOSCOW)
+    try:
+        payments = Payments(path, configured_yookassa(require_mcp=True))
+        orders = Orders(path, read_pricing(args.profile), clock=clock)
+        with configured_parser() as model:
+            store = LiveWebStore(sessions, orders, payments, model, clock)
+            create_app(sessions, password, clock, store=store).run(host='127.0.0.1', port=args.port)
+    except (OrderError, PaymentError, ValueError) as exc:
+        parser.exit(1, f'{exc}\n')
 
 
 if __name__ == '__main__':

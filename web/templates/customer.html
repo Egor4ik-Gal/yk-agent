@@ -51,7 +51,18 @@
         <button class="button primary wide">Подтвердить смету</button>
       </form>
       {% elif order.state == 'pending' %}
-      <a class="button payment wide" href="{{ url_for('checkout_page', checkout=order.checkout) }}">Перейти к предоплате</a>
+      {% if live_mode %}
+        {% if order.checkout_url %}<a class="button payment wide" href="{{ order.checkout_url }}" rel="noreferrer">Перейти к предоплате</a>
+        {% elif order.payment_issue %}<p class="note">Диспетчер сверяет реквизиты этого платежа.</p>
+        {% elif not order.hold_expired %}<form action="{{ url_for('confirm') }}" method="post">
+          <input type="hidden" name="csrf" value="{{ session.csrf }}"><input type="hidden" name="version" value="{{ order.quote_version }}">
+          <button class="button payment wide">Получить ссылку на предоплату</button>
+        </form>{% endif %}
+        <form action="{{ url_for('refresh_payment') }}" method="post" class="payment-status">
+          <input type="hidden" name="csrf" value="{{ session.csrf }}">
+          <button class="button secondary wide">Проверить статус оплаты</button>
+        </form>
+      {% else %}<a class="button payment wide" href="{{ url_for('checkout_page', checkout=order.checkout) }}">Перейти к предоплате</a>{% endif %}
       <p class="note">{% if order.hold_expired %}Резерв истёк. После оплаты ещё раз проверим доступность машины.{% else %}Резерв до {{ hold_label(order.hold_until) }} МСК.{% endif %}</p>
       {% endif %}
     </section>

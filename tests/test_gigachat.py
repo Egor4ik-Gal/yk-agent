@@ -90,6 +90,12 @@ class GigaChatParserTests(unittest.TestCase):
         with self.assertRaisesRegex(ModelError, 'DNS.*foundation-models.api.cloud.ru'):
             GigaChatParser(client)('Перевезти стул', date(2026, 12, 5))
 
+    def test_explicit_tariff_options_survive_model_parsing(self):
+        client = Mock()
+        client.post.return_value = completion({'cargo': 'шкаф'})
+        result = GigaChatParser(client)('шкаф; зона: пригород; габариты: 350×180×170', date(2026, 12, 5))
+        self.assertEqual(result, {'cargo': 'шкаф', 'zone': 'suburb', 'dimensions_cm': [350, 180, 170]})
+
     def test_cloud_request_uses_bearer_key_with_dot_and_sends_schema(self):
         calls = []
 

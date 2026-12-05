@@ -163,24 +163,32 @@ class Payments:
 
     def checkout_link(self, payment_id, url, advance, checked):
         if not checked:
-            actual = self.gateway.verify(payment_id)
-            self.record_verified_state(actual, payment_id, advance)
-            with self.db() as db:
-                db.execute('UPDATE payments SET link_checked=1 WHERE payment_id=?', (payment_id,))
+            self.verify_checkout(payment_id, advance)
+        with self.db() as db:
+            queued = db.execute('SELECT 1 FROM notifications WHERE payment_id=?', (payment_id,)).fetchone()
+        if queued:
+            self.notify(payment_id)
         with self.db() as db:
             state = db.execute('SELECT state FROM payments WHERE payment_id=?', (payment_id,)).fetchone()['state']
-            queued = db.execute('SELECT 1 FROM notifications WHERE payment_id=?', (payment_id,)).fetchone()
-        if queued and state == 'pending':
-            state = self.notify(payment_id)
+            issue = db.execute('SELECT 1 FROM payment_issues WHERE payment_id=?', (payment_id,)).fetchone()
         if state == 'canceled':
             raise PaymentError('Платёж отменён в ЮKassa.')
         if state == 'verified':
             raise PaymentError('Предоплата уже подтверждена сверкой.')
+        if issue:
+            raise PaymentMismatch('Платёж передан диспетчеру на сверку.')
         return url
+
+    def verify_checkout(self, payment_id, advance):
+        actual = self.gateway.verify(payment_id)
+        state = self.record_verified_state(actual, payment_id, advance)
+        with self.db() as db:
+            db.execute('UPDATE payments SET link_checked=1 WHERE payment_id=?', (payment_id,))
+        return state
 
     def status(self, quote):
         with self.db() as db:
-            row = db.execute('SELECT payment_id, state, advance FROM payments WHERE order_id=? AND version=?',
+            row = db.execute('SELECT payment_id, state, advance, link_checked FROM payments WHERE order_id=? AND version=?',
                              (quote.order_id, quote.version)).fetchone()
         if row is None:
             return 'unavailable'
@@ -188,6 +196,8 @@ class Payments:
             return 'uncertain'
         if row['state'] in {'verified', 'canceled'}:
             return row['state']
+        if not row['link_checked']:
+            return self.verify_checkout(row['payment_id'], row['advance'])
         observed = self.gateway.read(row['payment_id'])
         if (observed.id, observed.amount, observed.currency) != (row['payment_id'], row['advance'], 'RUB'):
             raise PaymentError('Данные платежа в MCP не совпадают со сметой.')
@@ -196,6 +206,19 @@ class Payments:
         if observed.status not in PAYMENT_STATUSES:
             raise PaymentError('MCP вернул неизвестный статус платежа.')
         return observed.status
+
+    def checkout_details(self, order_id, version):
+        with self.db() as db:
+            row = db.execute('''SELECT p.url, p.state, p.link_checked,
+                                EXISTS (SELECT 1 FROM payment_issues i WHERE i.payment_id=p.payment_id) AS issue
+                                FROM payments p WHERE p.order_id=? AND p.version=?''',
+                             (order_id, version)).fetchone()
+        if row is None:
+            return None, None
+        if row['state'] == 'pending' and row['issue']:
+            return 'mismatch', None
+        url = checkout_url(row['url']) if row['state'] == 'pending' and row['link_checked'] else None
+        return row['state'], url
 
     def notify(self, payment_id):
         if not isinstance(payment_id, str) or not PAYMENT_ID.fullmatch(payment_id):

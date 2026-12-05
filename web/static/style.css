@@ -102,6 +102,7 @@ dd { text-align: right; font-weight: 680; overflow-wrap: anywhere; }
 .price .total dt, .price .total dd { color: var(--ink); font-size: 1.32rem; font-weight: 780; }
 .schedule-empty, .note { font-size: .88rem; color: var(--soft); }
 .note { margin-top: 10px; }
+.payment-status { margin-top: 9px; }
 .offer-card { background: #fbf9ef; border-color: #eedfab; }
 .offer-time, .checkout-amount { display: block; font-size: 2rem; font-weight: 780; letter-spacing: -.045em; margin: 10px 0 5px; }
 .offer-actions, .checkout-actions { margin-top: 15px; display: flex; gap: 8px; flex-wrap: wrap; }
