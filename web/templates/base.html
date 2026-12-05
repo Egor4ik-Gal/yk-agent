@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{% endblock %} · Городской рейс</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <script src="{{ url_for('static', filename='interface.js') }}" defer></script>
+</head>
+<body>
+  <header class="header">
+    <div class="header-inner">
+      <a class="brand" href="{{ url_for('customer') }}"><span class="brand-icon" aria-hidden="true"></span>Городской рейс</a>
+      <nav class="nav" aria-label="Разделы">
+        <a href="{{ url_for('customer') }}" {% if request.endpoint == 'customer' %}aria-current="page"{% endif %}>Клиент</a>
+        <a href="{{ url_for('dispatch') }}" {% if request.endpoint in ('dispatch', 'login') %}aria-current="page"{% endif %}>Диспетчер</a>
+      </nav>
+    </div>
+  </header>
+  <main class="shell">{% block content %}{% endblock %}</main>
+</body>
+</html>

@@ -1,0 +1,15 @@
+{% extends 'base.html' %}
+{% block title %}Доступ диспетчера{% endblock %}
+{% block content %}
+<section class="panel narrow">
+  <h1>Вход диспетчера</h1>
+  <p class="muted">Войдите, чтобы открыть расписание и заявки, которые требуют внимания.</p>
+  {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+  <form method="post" class="login-form">
+    <input type="hidden" name="csrf" value="{{ session.csrf }}">
+    <label for="password">Пароль диспетчера</label>
+    <input id="password" type="password" name="password" autocomplete="current-password" required>
+    <button class="button primary">Войти</button>
+  </form>
+</section>
+{% endblock %}

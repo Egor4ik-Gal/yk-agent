@@ -1,0 +1,18 @@
+{% extends 'base.html' %}
+{% block title %}Демонстрационная оплата{% endblock %}
+{% block content %}
+<section class="panel narrow">
+  <a class="back" href="{{ url_for('customer') }}">← Вернуться к заявке</a>
+  <h1>Демонстрационная оплата</h1>
+  <p class="muted">Режим для проверки интерфейса. Списания денег не будет.</p>
+  <p class="checkout-amount">{{ order.advance | rubles }}</p>
+  {% if order.paid %}<p>Аванс уже внесён. Статус виден в заявке.</p>
+  {% else %}
+  <form method="post" class="checkout-actions">
+    <input type="hidden" name="csrf" value="{{ session.csrf }}">
+    <button class="button payment wide" name="result" value="on_time">Имитировать успешную оплату</button>
+    <button class="button secondary wide" name="result" value="late">Имитировать оплату после конфликта слота</button>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}
