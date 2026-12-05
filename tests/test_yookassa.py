@@ -1,0 +1,60 @@
+import io
+import json
+import unittest
+from functools import partial
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import httpx
+
+from payments import Payments, Quote
+from yookassa import YooKassa
+
+
+class YooKassaTransportTests(unittest.TestCase):
+    def test_mcp_create_and_status_with_rest_check(self):
+        calls = []
+        payload = {'id': 'test-payment', 'amount': {'value': '1000.00', 'currency': 'RUB'},
+                   'status': 'pending', 'confirmation_url': 'https://example.org/pay'}
+
+        def mcp_response(request):
+            self.assertEqual(str(request.url), 'https://mcp.yookassa.ru')
+            self.assertEqual(request.headers['Authorization'], 'Bearer fixture-token')
+            message = json.loads(request.content)
+            method = message['method']
+            if method == 'initialize':
+                result = {'protocolVersion': message['params']['protocolVersion'], 'capabilities': {'tools': {}},
+                          'serverInfo': {'name': 'fixture', 'version': '1'}}
+            elif method == 'notifications/initialized':
+                return httpx.Response(202)
+            elif method == 'tools/list':
+                calls.append(method)
+                result = {'tools': [{'name': name, 'inputSchema': {'type': 'object'}}
+                                    for name in ('create_payment', 'get_payment')]}
+            else:
+                self.assertEqual(method, 'tools/call')
+                name = message['params']['name']
+                calls.append(name)
+                arguments = message['params']['arguments']
+                if name == 'create_payment':
+                    self.assertEqual(arguments['amount'], payload['amount'])
+                    result = {'content': [], 'structuredContent': payload}
+                else:
+                    self.assertEqual(arguments, {'id': 'test-payment'})
+                    result = {'content': [{'type': 'text', 'text': json.dumps(payload)}]}
+            return httpx.Response(200, json={'jsonrpc': '2.0', 'id': message['id'], 'result': result})
+
+        def rest_response(request, timeout):
+            calls.append('REST GET')
+            self.assertEqual(request.full_url, 'https://api.yookassa.ru/v3/payments/test-payment')
+            self.assertEqual(request.get_header('Authorization'), 'Basic MTp0ZXN0X2ZpeHR1cmU=')
+            return io.BytesIO(json.dumps(dict(payload, test=True)).encode())
+
+        client = partial(httpx.AsyncClient, transport=httpx.MockTransport(mcp_response))
+        with TemporaryDirectory() as folder, patch('httpx.AsyncClient', client), patch('yookassa.urlopen', rest_response):
+            gateway = YooKassa('fixture-token', '1', 'test_fixture')
+            payments = Payments(Path(folder) / 'payments.sqlite3', gateway)
+            self.assertEqual(payments.create(Quote('order', 1, 400_000, 100_000)), 'https://example.org/pay')
+            self.assertEqual(gateway.read('test-payment').status, 'pending')
+        self.assertEqual(calls, ['tools/list', 'create_payment', 'REST GET', 'tools/list', 'get_payment'])

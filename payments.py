@@ -1,0 +1,180 @@
+import re
+import sqlite3
+from contextlib import contextmanager
+from dataclasses import dataclass
+from urllib.parse import urlsplit
+
+
+class PaymentError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Quote:
+    order_id: str
+    version: int
+    total: int
+    advance: int
+
+
+@dataclass(frozen=True)
+class Payment:
+    id: str
+    status: str
+    amount: int
+    currency: str
+    url: str | None = None
+    test: bool = False
+
+
+def money(value):
+    if not isinstance(value, str) or not re.fullmatch(r'[0-9]{1,12}\.[0-9]{2}', value):
+        raise PaymentError('Некорректная сумма платежа.')
+    return int(value.replace('.', ''))
+
+
+def payment_from_json(data):
+    try:
+        payment = Payment(data['id'], data['status'], money(data['amount']['value']),
+                          data['amount']['currency'], data.get('confirmation_url'),
+                          data.get('test') is True)
+        if not all(isinstance(value, str) and value for value in (payment.id, payment.status, payment.currency)):
+            raise TypeError
+        return payment
+    except (AttributeError, KeyError, TypeError) as exc:
+        raise PaymentError('Некорректный ответ ЮKassa.') from exc
+
+
+class Payments:
+    def __init__(self, path, gateway):
+        self.path = path
+        self.gateway = gateway
+        with self.db() as db:
+            db.executescript('''
+                CREATE TABLE IF NOT EXISTS payments (
+                    order_id TEXT NOT NULL, version INTEGER NOT NULL, advance INTEGER NOT NULL,
+                    payment_id TEXT UNIQUE, url TEXT, state TEXT NOT NULL, link_checked INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (order_id, version)
+                );
+                CREATE TABLE IF NOT EXISTS notifications (payment_id TEXT PRIMARY KEY);
+            ''')
+
+    @contextmanager
+    def db(self):
+        db = sqlite3.connect(self.path)
+        db.row_factory = sqlite3.Row
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
+
+    def create(self, quote):
+        if type(quote.advance) is not int or not 0 < quote.advance <= quote.total:
+            raise PaymentError('Некорректный аванс в смете.')
+        key = (quote.order_id, quote.version)
+        with self.db() as db:
+            inserted = db.execute('''INSERT OR IGNORE INTO payments (order_id, version, advance, state)
+                                     VALUES (?, ?, ?, ?)''',
+                                  (*key, quote.advance, 'creating')).rowcount
+            if not inserted:
+                row = db.execute('SELECT * FROM payments WHERE order_id=? AND version=?', key).fetchone()
+        if not inserted:
+            if row['advance'] == quote.advance and row['url']:
+                return self.checkout_link(row['payment_id'], row['url'], row['advance'], row['link_checked'])
+            raise PaymentError('Попытка уже записана. Нужна сверка с магазином.')
+
+        try:
+            payment = self.gateway.create(quote)
+            url = urlsplit(payment.url or '')
+            if not payment.id or payment.status != 'pending' or url.scheme != 'https' or not url.hostname:
+                raise PaymentError('ЮKassa не вернула ссылку для оплаты.')
+            if payment.amount != quote.advance or payment.currency != 'RUB':
+                raise PaymentError('Сумма или валюта ответа не совпадает со сметой.')
+            with self.db() as db:
+                db.execute('UPDATE payments SET payment_id=?, url=?, state=? WHERE order_id=? AND version=?',
+                           (payment.id, payment.url, 'pending', *key))
+        except (PaymentError, OSError, ValueError, sqlite3.IntegrityError) as exc:
+            with self.db() as db:
+                db.execute('UPDATE payments SET state=? WHERE order_id=? AND version=?', ('uncertain', *key))
+            raise PaymentError('Не удалось сохранить ссылку. Проверьте попытку в магазине.') from exc
+        return self.checkout_link(payment.id, payment.url, quote.advance, False)
+
+    def checkout_link(self, payment_id, url, advance, checked):
+        if not checked:
+            actual = self.gateway.verify(payment_id)
+            self.record_verified_state(actual, payment_id, advance)
+            with self.db() as db:
+                db.execute('UPDATE payments SET link_checked=1 WHERE payment_id=?', (payment_id,))
+        with self.db() as db:
+            state = db.execute('SELECT state FROM payments WHERE payment_id=?', (payment_id,)).fetchone()['state']
+            queued = db.execute('SELECT 1 FROM notifications WHERE payment_id=?', (payment_id,)).fetchone()
+        if queued and state == 'pending':
+            state = self.notify(payment_id)
+        if state == 'canceled':
+            raise PaymentError('Платёж отменён в ЮKassa.')
+        if state == 'verified':
+            raise PaymentError('Предоплата уже подтверждена сверкой.')
+        return url
+
+    def status(self, quote):
+        with self.db() as db:
+            row = db.execute('SELECT payment_id, state FROM payments WHERE order_id=? AND version=?',
+                             (quote.order_id, quote.version)).fetchone()
+        if row is None:
+            return 'unavailable'
+        if not row['payment_id']:
+            return 'uncertain'
+        if row['state'] == 'verified':
+            return 'verified'
+        observed = self.gateway.read(row['payment_id'])
+        if observed.id != row['payment_id']:
+            raise PaymentError('ЮKassa вернула другой идентификатор платежа.')
+        if observed.status == 'succeeded':
+            return self.notify(row['payment_id'])
+        return observed.status
+
+    def notify(self, payment_id):
+        if not isinstance(payment_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', payment_id):
+            raise PaymentError('Некорректный идентификатор платежа.')
+        with self.db() as db:
+            db.execute('''INSERT OR IGNORE INTO notifications
+                          SELECT ? WHERE NOT EXISTS (
+                              SELECT 1 FROM payments WHERE payment_id=? AND state IN ('verified', 'canceled')
+                          )''', (payment_id, payment_id))
+            row = db.execute('SELECT advance, state FROM payments WHERE payment_id=?', (payment_id,)).fetchone()
+        if row is None:
+            return 'queued'
+        if row['state'] in {'verified', 'canceled'}:
+            return row['state']
+        actual = self.gateway.verify(payment_id)
+        return self.record_verified_state(actual, payment_id, row['advance'])
+
+    def record_verified_state(self, actual, payment_id, advance):
+        if (actual.id, actual.amount, actual.currency, actual.test) != (payment_id, advance, 'RUB', True):
+            raise PaymentError('REST-сверка не подтвердила реквизиты тестового платежа.')
+        if actual.status not in {'succeeded', 'canceled'}:
+            return actual.status
+        state = 'verified' if actual.status == 'succeeded' else 'canceled'
+        with self.db() as db:
+            db.execute('UPDATE payments SET state=? WHERE payment_id=? AND state<>?',
+                       (state, payment_id, 'verified'))
+            db.execute('DELETE FROM notifications WHERE payment_id=?', (payment_id,))
+            return db.execute('SELECT state FROM payments WHERE payment_id=?', (payment_id,)).fetchone()['state']
+
+    def reconcile(self):
+        with self.db() as db:
+            ids = [row['payment_id'] for row in db.execute("SELECT payment_id FROM payments WHERE state='pending'")]
+        results = {}
+        for payment_id in ids:
+            try:
+                results[payment_id] = self.notify(payment_id)
+            except (PaymentError, OSError):
+                results[payment_id] = 'error'
+        return results
+
+    def verified(self):
+        with self.db() as db:
+            return [dict(row) for row in db.execute('''
+                SELECT order_id, version, payment_id, advance FROM payments WHERE state='verified'
+            ''')]
