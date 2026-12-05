@@ -1,13 +1,16 @@
 import json
 import unittest
-from datetime import date
+from contextlib import nullcontext, redirect_stdout
+from datetime import date, timedelta
 from functools import partial
+from io import StringIO
 from unittest.mock import Mock, patch
 
 import httpx
 
 from dialogue import Dialogue
 from gigachat_parser import GigaChatParser, ModelError, configured_parser
+from main import check_model
 
 
 def completion(fields, reason='stop'):
@@ -16,6 +19,28 @@ def completion(fields, reason='stop'):
 
 
 class GigaChatParserTests(unittest.TestCase):
+    def test_model_check_reports_missing_and_incorrect_fields(self):
+        parser = Mock(return_value={'loaders': 1, 'unloaders': 1, 'hour': '10:00'})
+        with patch('main.configured_parser', return_value=nullcontext(parser)):
+            with self.assertRaises(ModelError) as raised:
+                check_model()
+        error = str(raised.exception)
+        self.assertIn('pickup', error)
+        self.assertIn('loaders=1, ожидалось 0', error)
+
+    def test_model_check_uses_an_explicit_synthetic_sample(self):
+        def parse(message, today):
+            day = (today + timedelta(days=7)).isoformat()
+            self.assertIn(day, message)
+            self.assertIn('10:00', message)
+            return {'pickup': 'Лесная, 12', 'dropoff': 'Мира, 7', 'day': day,
+                    'hour': '10:00', 'cargo': 'диван и 12 коробок', 'loaders': 0, 'unloaders': 1}
+
+        parser = Mock(side_effect=parse, model='fixture-model')
+        with patch('main.configured_parser', return_value=nullcontext(parser)), redirect_stdout(StringIO()) as output:
+            self.assertEqual(check_model(), 0)
+        self.assertIn('fixture-model', output.getvalue())
+
     def test_extracts_only_order_fields_from_structured_response(self):
         client = Mock()
         client.post.return_value = completion({'loaders': 0, 'unloaders': 1, 'day': None, 'advance': 1})

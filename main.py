@@ -3,7 +3,7 @@ import json
 import logging
 import os
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from secrets import compare_digest
 from tempfile import TemporaryDirectory
@@ -59,10 +59,23 @@ def demo():
 
 
 def check_model():
+    today = datetime.now(MOSCOW).date()
+    day = (today + timedelta(days=7)).isoformat()
+    example = (f'Нужен переезд {day} в 10:00 по Москве. Забрать с улицы Лесной, дом 12. '
+               'Доставить на улицу Мира, дом 7. Груз: диван и 12 коробок. '
+               'На погрузке грузчики не нужны. На разгрузке нужен один грузчик.')
     with configured_parser(required=True) as parser:
-        fields = parser(EXAMPLE, datetime.now(MOSCOW).date())
-        if set(fields) != FIELDS.keys() or (fields['loaders'], fields['unloaders']) != (0, 1):
-            raise ModelError('GigaChat ответил, но не извлёк все ожидаемые поля демонстрационной заявки.')
+        fields = parser(example, today)
+        issues = []
+        missing = [name for name in FIELDS if name not in fields]
+        if missing:
+            issues.append(f'Пропущены поля {", ".join(missing)}.')
+        expected = {'day': day, 'hour': '10:00', 'loaders': 0, 'unloaders': 1}
+        for name, value in expected.items():
+            if name in fields and fields[name] != value:
+                issues.append(f'{name}={fields[name]}, ожидалось {value}.')
+        if issues:
+            raise ModelError('GigaChat ответил, но разбор учебной заявки отличается от ожидаемого. ' + ' '.join(issues))
         print(f'{parser.model}: {json.dumps(fields, ensure_ascii=False)}')
     return 0
 
