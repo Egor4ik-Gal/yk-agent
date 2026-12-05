@@ -3,6 +3,13 @@ const messages = document.querySelector('[data-messages]');
 const example = document.querySelector('[data-example]');
 
 if (messages) messages.scrollTop = messages.scrollHeight;
+if (composer) {
+  composer.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+    event.preventDefault();
+    if (!event.repeat && composer.value.trim()) composer.form.requestSubmit();
+  });
+}
 if (example && composer) {
   example.addEventListener('click', () => {
     composer.value = example.dataset.example;
