@@ -3,11 +3,13 @@ import json
 import logging
 import os
 import sys
+from datetime import datetime
 from pathlib import Path
 from secrets import compare_digest
 from tempfile import TemporaryDirectory
 
-from dialogue import Dialogue, ModelParser, parse_move
+from dialogue import FIELDS, MOSCOW, Dialogue, ModelError
+from gigachat_parser import configured_parser
 from payments import PaymentError, Payments
 from yookassa import DemoGateway, YooKassa
 
@@ -56,6 +58,15 @@ def demo():
         print(f'Учтено авансов: {len(payments.verified())}')
 
 
+def check_model():
+    with configured_parser(required=True) as parser:
+        fields = parser(EXAMPLE, datetime.now(MOSCOW).date())
+        if set(fields) != FIELDS.keys() or (fields['loaders'], fields['unloaders']) != (0, 1):
+            raise ModelError('GigaChat ответил, но не извлёк все ожидаемые поля демонстрационной заявки.')
+        print(f'{parser.model}: {json.dumps(fields, ensure_ascii=False)}')
+    return 0
+
+
 def live(args):
     names = ('YOOKASSA_MCP_TOKEN', 'YOOKASSA_SHOP_ID', 'YOOKASSA_SECRET_KEY')
     credentials = [os.environ.get(name) for name in names]
@@ -81,32 +92,34 @@ def live(args):
             raise PaymentError('Задайте YOOKASSA_WEBHOOK_SECRET длиной от 24 символов из A–Z, a–z, 0–9, _ и -.')
         webhook_app(payments, secret).run(host='127.0.0.1', port=args.port)
         return 0
-    key, model = os.environ.get('OPENAI_API_KEY'), os.environ.get('OPENAI_MODEL')
-    if bool(key) != bool(model):
-        raise PaymentError('Для модели укажите обе переменные OPENAI_API_KEY и OPENAI_MODEL.')
-    dialogue = Dialogue(payments, ModelParser(model, key) if key else parse_move)
-    print('Опишите переезд. Для выхода введите /выход.')
-    try:
-        while (message := input('Клиент: ').strip()) != '/выход':
-            if message:
-                print(f'Агент: {dialogue.message(message)}')
-    except (EOFError, KeyboardInterrupt):
-        print()
+    with configured_parser() as parser:
+        dialogue = Dialogue(payments, parser)
+        print('Опишите переезд. Для выхода введите /выход.')
+        try:
+            while (message := input('Клиент: ').strip()) != '/выход':
+                if message:
+                    print(f'Агент: {dialogue.message(message)}')
+        except (EOFError, KeyboardInterrupt):
+            print()
     return 0
 
 
 def main():
     parser = argparse.ArgumentParser(description='Прототип диспетчера грузоперевозок')
-    parser.add_argument('mode', choices=('demo', 'chat', 'check', 'webhook', 'reconcile'), nargs='?', default='demo')
+    parser.add_argument('mode', choices=('demo', 'chat', 'check', 'model-check', 'webhook', 'reconcile'),
+                        nargs='?', default='demo')
     parser.add_argument('--db', type=Path, default=Path('payments.sqlite3'))
     parser.add_argument('--port', type=int, default=8000)
     args = parser.parse_args()
     if args.mode == 'demo':
         demo()
         return 0
+    from dotenv import load_dotenv
+
+    load_dotenv(Path(__file__).with_name('.env'), interpolate=False)
     try:
-        return live(args)
-    except PaymentError as exc:
+        return check_model() if args.mode == 'model-check' else live(args)
+    except (ModelError, PaymentError) as exc:
         parser.exit(1, f'{exc}\n')
 
 

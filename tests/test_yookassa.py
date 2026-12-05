@@ -1,7 +1,6 @@
 import io
 import json
 import unittest
-from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -51,8 +50,11 @@ class YooKassaTransportTests(unittest.TestCase):
             self.assertEqual(request.get_header('Authorization'), 'Basic MTp0ZXN0X2ZpeHR1cmU=')
             return io.BytesIO(json.dumps(dict(payload, test=True)).encode())
 
-        client = partial(httpx.AsyncClient, transport=httpx.MockTransport(mcp_response))
-        with TemporaryDirectory() as folder, patch('httpx.AsyncClient', client), patch('yookassa.urlopen', rest_response):
+        class FixtureClient(httpx.AsyncClient):
+            def __init__(self, **options):
+                super().__init__(transport=httpx.MockTransport(mcp_response), **options)
+
+        with TemporaryDirectory() as folder, patch('httpx.AsyncClient', FixtureClient), patch('yookassa.urlopen', rest_response):
             gateway = YooKassa('fixture-token', '1', 'test_fixture')
             payments = Payments(Path(folder) / 'payments.sqlite3', gateway)
             self.assertEqual(payments.create(Quote('order', 1, 400_000, 100_000)), 'https://example.org/pay')
