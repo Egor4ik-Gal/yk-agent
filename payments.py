@@ -13,6 +13,10 @@ class PaymentError(Exception):
     pass
 
 
+class PaymentMismatch(PaymentError):
+    pass
+
+
 @dataclass(frozen=True)
 class Quote:
     order_id: str
@@ -79,6 +83,7 @@ class Payments:
                     PRIMARY KEY (order_id, version)
                 );
                 CREATE TABLE IF NOT EXISTS notifications (payment_id TEXT PRIMARY KEY);
+                CREATE TABLE IF NOT EXISTS payment_issues (payment_id TEXT PRIMARY KEY, observed_amount INTEGER NOT NULL);
             ''')
 
     @contextmanager
@@ -211,12 +216,18 @@ class Payments:
     @staticmethod
     def validate_rest(actual, payment_id, advance):
         if (actual.id, actual.amount, actual.currency, actual.test) != (payment_id, advance, 'RUB', True):
-            raise PaymentError('REST-сверка не подтвердила реквизиты тестового платежа.')
+            raise PaymentMismatch('REST-сверка не подтвердила реквизиты тестового платежа.')
         if actual.status not in PAYMENT_STATUSES:
             raise PaymentError('REST API вернул неизвестный статус платежа.')
 
     def record_verified_state(self, actual, payment_id, advance):
-        self.validate_rest(actual, payment_id, advance)
+        try:
+            self.validate_rest(actual, payment_id, advance)
+        except PaymentMismatch:
+            amount = actual.amount if actual.id == payment_id else advance
+            with self.db() as db:
+                db.execute('INSERT OR IGNORE INTO payment_issues VALUES (?, ?)', (payment_id, amount))
+            raise
         with self.db() as db:
             if actual.status in {'succeeded', 'canceled'}:
                 state = 'verified' if actual.status == 'succeeded' else 'canceled'
@@ -241,4 +252,11 @@ class Payments:
         with self.db() as db:
             return [dict(row) for row in db.execute('''
                 SELECT order_id, version, payment_id, advance FROM payments WHERE state='verified'
+            ''')]
+
+    def issues(self):
+        with self.db() as db:
+            return [dict(row) for row in db.execute('''
+                SELECT p.order_id, p.version, p.payment_id, i.observed_amount AS advance
+                FROM payment_issues i JOIN payments p ON p.payment_id=i.payment_id WHERE p.state='pending'
             ''')]
