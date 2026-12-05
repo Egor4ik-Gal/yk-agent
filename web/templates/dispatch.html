@@ -1,0 +1,49 @@
+{% extends 'base.html' %}
+{% block title %}Диспетчерская{% endblock %}
+{% block content %}
+<div class="dispatch-head">
+  <div><h1>Диспетчерская</h1><p class="muted">Демонстрационное расписание, предоплаты и переносы</p></div>
+  <form method="post" action="{{ url_for('logout') }}"><input type="hidden" name="csrf" value="{{ session.csrf }}"><button class="button secondary">Выйти</button></form>
+</div>
+<div class="metrics">
+  <section class="panel metric"><p>Интервалы заняты</p><strong>{{ cells | length }} <small>из {{ hours | length * vehicles | length }}</small></strong></section>
+  <section class="panel metric"><p>Авансы за выбранный день</p><strong>{{ (orders | sum(attribute='paid')) | rubles }}</strong></section>
+  <section class="panel metric"><p>Требуют внимания</p><strong>{{ exceptions | rejectattr('state', 'equalto', 'booked') | list | length }}</strong></section>
+</div>
+<section class="panel schedule" aria-labelledby="schedule-title">
+  <div class="schedule-head"><div><h2 id="schedule-title">Расписание машин</h2><p class="muted">{{ day | date_label }} · время московское</p></div>
+  <form method="get" class="date-filter"><label for="day">Дата</label><input type="date" id="day" name="day" value="{{ day }}" required><button class="button secondary">Показать</button></form></div>
+  <div class="table-wrap"><table>
+    <thead><tr><th scope="col">Начало</th>{% for label in vehicles.values() %}<th scope="col">{{ label }}</th>{% endfor %}</tr></thead>
+    <tbody>
+      {% for hour in hours %}
+      <tr><th scope="row">{{ hour }}</th>{% for vehicle in vehicles %}{% set cell = cells.get((hour, vehicle)) %}
+        <td>{% if not cell %}<span class="slot free">Свободно</span>
+          {% elif not cell.order %}<span class="slot booked">Другой рейс</span>
+          {% else %}<span class="slot {{ 'pending' if cell.slot.expires_at else 'booked' }}">{{ 'Резерв' if cell.slot.expires_at else 'Подтверждён' }} · {{ cell.order.id[:8] }}</span>
+          <span class="cell-detail">{{ (cell.order.fields.get('pickup') or 'Погрузка') }} → {{ (cell.order.fields.get('dropoff') or 'Разгрузка') }}</span>{% endif %}</td>
+      {% endfor %}</tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+</section>
+<div class="dispatch-grid">
+  <section class="panel listing" aria-labelledby="orders-title"><h2 id="orders-title">Заявки на {{ day | date_label }}</h2>
+    {% for order in orders %}<article class="record">
+      <div class="record-title"><strong>№ {{ order.id[:8] }}</strong><span class="pill {{ order.state }}">{{ states[order.state] }}</span></div>
+      <p>{{ order.fields.pickup }} → {{ order.fields.dropoff }}</p>
+      <dl class="money-row"><div><dt>Аванс внесён</dt><dd>{{ order.paid | rubles }}</dd></div><div><dt>Остаток к оплате</dt><dd>{{ (order.total - order.paid) | rubles }}</dd></div></dl>
+    </article>{% else %}<p class="muted empty">Заявок на этот день пока нет.</p>{% endfor %}
+  </section>
+  <section class="panel listing" aria-labelledby="exceptions-title"><h2 id="exceptions-title">Исключения</h2>
+    {% for order in exceptions %}<article class="record">
+      <div class="record-title"><strong>№ {{ order.id[:8] }}</strong><span class="pill {{ order.state }}">{{ 'Перенос завершён' if order.state == 'booked' else states[order.state] }}</span></div>
+      <p>{{ order.reason }}</p>
+      {% set replacement = order.booked or order.last_offer %}
+      <p class="muted">Исходный интервал {{ order.original.day | date_label }}, {{ order.original.hour }}{% if replacement %} → {{ replacement.day | date_label }}, {{ replacement.hour }}{% endif %}</p>
+      {% if order.payment_id %}<p class="muted">ID платежа {{ order.payment_id }}</p>{% endif %}
+      <dl class="money-row"><div><dt>Аванс внесён</dt><dd>{{ order.paid | rubles }}</dd></div><div><dt>Остаток к оплате</dt><dd>{{ (order.total - order.paid) | rubles }}</dd></div></dl>
+    </article>{% else %}<p class="muted empty">Конфликтов и отказов пока нет.</p>{% endfor %}
+  </section>
+</div>
+{% endblock %}

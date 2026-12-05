@@ -1,0 +1,72 @@
+{% extends 'base.html' %}
+{% block title %}Клиентский чат{% endblock %}
+{% block content %}
+<section class="hero">
+  <div>
+    <p class="hero-kicker">Городские грузоперевозки</p>
+    <h1>Оформление перевозки</h1>
+    <p>Опишите переезд в чате, получите смету и подтвердите предоплату.</p>
+  </div>
+  <div class="hero-route" aria-hidden="true"><i></i><i></i><i></i><span></span></div>
+</section>
+{% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+<div class="workspace" data-revision="{{ order.revision }}" data-expired="{{ 'true' if order.hold_expired else 'false' }}">
+  <section class="panel chat" aria-labelledby="chat-title">
+    <div class="panel-head"><div class="chat-icon" aria-hidden="true"><span></span></div><div><h2 id="chat-title">Чат по заявке</h2><p>Адреса, время, груз и услуги</p></div></div>
+    <div class="messages" aria-label="История сообщений" data-messages>
+      <article class="bubble assistant"><span>Помощник</span><p>Здравствуйте! Откуда и куда едем? Напишите, когда нужна машина, что перевозим и нужна ли помощь при погрузке или разгрузке.</p></article>
+      {% for item in order.messages %}
+      <article class="bubble {{ item.speaker }}"><span>{{ 'Вы' if item.speaker == 'customer' else 'Помощник' }}</span><p>{{ item.text }}</p></article>
+      {% endfor %}
+      {% if not order.messages %}<button type="button" class="sample" data-example="{{ example }}">Вставить пример заявки <span aria-hidden="true">↗</span></button>{% endif %}
+    </div>
+    {% if order.state in ('draft', 'quote') %}
+    <form action="{{ url_for('message') }}" method="post" class="composer">
+      <input type="hidden" name="csrf" value="{{ session.csrf }}">
+      <label class="visually-hidden" for="message">Сообщение</label>
+      <textarea id="message" name="text" placeholder="Напишите о перевозке…" rows="2" maxlength="1000" required data-composer></textarea>
+      <button type="submit" class="button primary">Отправить <span aria-hidden="true">↑</span></button>
+    </form>
+    {% endif %}
+  </section>
+  <aside class="sidebar" aria-label="Состояние заявки">
+    <section class="panel trip">
+      <div class="trip-head"><h2>Ваша заявка</h2><span class="pill {{ order.state }}">{{ states[order.state] }}</span></div>
+      <ol class="route-list">
+        <li><span>Погрузка</span><strong>{{ order.fields.pickup or 'Адрес ещё не указан' }}</strong></li>
+        <li><span>Разгрузка</span><strong>{{ order.fields.dropoff or 'Адрес ещё не указан' }}</strong></li>
+      </ol>
+      {% set interval = order.booked or order.original %}
+      {% if interval or (order.fields.day and order.fields.hour) %}
+      <dl class="facts"><div><dt>{{ 'Исходная подача' if order.state in ('offer', 'attention') or order.hold_expired else 'Подача машины' }}</dt><dd>{{ (interval.day if interval else order.fields.day) | date_label }}, {{ interval.hour if interval else order.fields.hour }} МСК</dd></div>
+      {% if order.fields.cargo %}<div><dt>Груз</dt><dd>{{ order.fields.cargo }}</dd></div>{% endif %}
+      {% if order.fields.loaders is defined and order.fields.unloaders is defined %}<div><dt>Грузчики</dt><dd>{{ order.fields.loaders }} на погрузке, {{ order.fields.unloaders }} на разгрузке</dd></div>{% endif %}</dl>
+      {% else %}<p class="muted schedule-empty">Время появится после уточнения заявки.</p>{% endif %}
+      {% if order.total is not none %}
+      <dl class="price"><div class="total"><dt>Смета</dt><dd>{{ order.total | rubles }}</dd></div><div><dt>{{ 'Аванс внесён' if order.paid else 'Предоплата' }}</dt><dd>{{ order.advance | rubles }}</dd></div><div><dt>Остаток после аванса</dt><dd>{{ (order.total - order.advance) | rubles }}</dd></div></dl>
+      {% endif %}
+      {% if order.state == 'quote' %}
+      <form action="{{ url_for('confirm') }}" method="post">
+        <input type="hidden" name="csrf" value="{{ session.csrf }}"><input type="hidden" name="version" value="{{ order.quote_version }}">
+        <button class="button primary wide">Подтвердить смету</button>
+      </form>
+      {% elif order.state == 'pending' %}
+      <a class="button payment wide" href="{{ url_for('checkout_page', checkout=order.checkout) }}">Перейти к предоплате</a>
+      <p class="note">{% if order.hold_expired %}Резерв истёк. После оплаты ещё раз проверим доступность машины.{% else %}Резерв до {{ hold_label(order.hold_until) }} МСК.{% endif %}</p>
+      {% endif %}
+    </section>
+    {% if order.offer %}
+    <section class="panel offer-card" aria-labelledby="offer-title">
+      <h2 id="offer-title">Новое время подачи</h2>
+      <strong class="offer-time">{{ order.offer.day | date_label }}, {{ order.offer.hour }} МСК</strong>
+      <p>Аванс {{ order.paid | rubles }} сохранён. Смета и услуги те же.</p>
+      <form action="{{ url_for('answer_offer') }}" method="post" class="offer-actions">
+        <input type="hidden" name="csrf" value="{{ session.csrf }}"><input type="hidden" name="offer" value="{{ order.offer.id }}">
+        <button class="button primary" name="decision" value="accept">Подходит</button>
+        <button class="button secondary" name="decision" value="decline">Отказаться</button>
+      </form>
+    </section>
+    {% endif %}
+  </aside>
+</div>
+{% endblock %}
